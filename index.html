@@ -1,0 +1,274 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="Send photos or text messages to an 880x528 3-color ESP32-S3 e-paper display over MQTT WebSockets.">
+  <title>E-Paper Live Sender (880×528 · 3-Color)</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="page">
+    <header class="site-header">
+      <div class="brand">
+        <span class="brand-dot" aria-hidden="true"></span>
+        <div>
+          <h1>E-Paper Live Sender</h1>
+          <p class="subtitle">Waveshare 7.5&quot; 3-Color (Black / White / Red) · 880 × 528 · ESP32-S3</p>
+        </div>
+      </div>
+
+      <div class="status-group" aria-label="Connection status">
+        <div id="brokerBadge" class="status-pill status-connecting" role="status" aria-live="polite">
+          <span class="pill-dot" aria-hidden="true"></span>
+          <span id="brokerStatusText">Connecting to broker…</span>
+        </div>
+        <div id="deviceBadge" class="status-pill status-unknown" role="status" aria-live="polite">
+          <span class="pill-dot" aria-hidden="true"></span>
+          <span id="deviceStatusText">ESP32: waiting…</span>
+        </div>
+      </div>
+    </header>
+
+    <div class="privacy-notice" role="note">
+      <strong>Public prototype notice:</strong>
+      This page uses the free public MQTT broker (<code>broker.emqx.io</code>) with no login or private encryption.
+      Anyone who knows the topic can view or publish messages to this display. Do not send private photos or sensitive text.
+    </div>
+
+    <main class="workspace">
+      <section class="preview-column" aria-labelledby="previewHeading">
+        <div class="panel-header">
+          <h2 id="previewHeading">Live E-Paper Preview</h2>
+          <span class="spec-chip">880 × 528 px · 1:1 packed output</span>
+        </div>
+
+        <div class="epaper-bezel">
+          <canvas
+            id="epdCanvas"
+            width="880"
+            height="528"
+            aria-label="880 by 528 pixel 3-color e-paper display preview"
+          ></canvas>
+        </div>
+
+        <div class="telemetry-grid" aria-label="Frame payload details">
+          <div class="metric">
+            <span class="metric-label">Total Payload</span>
+            <span class="metric-value" id="metricBytes">116,160 B</span>
+          </div>
+          <div class="metric">
+            <span class="metric-label">Planes (B / R)</span>
+            <span class="metric-value" id="metricPlanes">58,080 / 58,080 B</span>
+          </div>
+          <div class="metric">
+            <span class="metric-label">Transfer Mode</span>
+            <span class="metric-value" id="metricMode">15 chunks × 8,192 B</span>
+          </div>
+          <div class="metric">
+            <span class="metric-label">CRC32 Checksum</span>
+            <span class="metric-value" id="metricCrc">0x00000000</span>
+          </div>
+        </div>
+
+        <div class="color-bar-wrap" aria-label="Color coverage breakdown">
+          <div class="color-bar" aria-hidden="true">
+            <span id="barBlack" class="bar-seg bar-black"></span>
+            <span id="barRed" class="bar-seg bar-red"></span>
+            <span id="barWhite" class="bar-seg bar-white"></span>
+          </div>
+          <p id="colorStats" class="color-stats">Black 0% · Red 0% · White 100%</p>
+        </div>
+      </section>
+
+      <section class="controls-column" aria-label="Content editor and send controls">
+        <div class="tablist" role="tablist" aria-label="Input mode">
+          <button
+            type="button"
+            id="tabPhoto"
+            class="tab-btn"
+            role="tab"
+            aria-selected="true"
+            aria-controls="panelPhoto"
+          >
+            Photo Upload
+          </button>
+          <button
+            type="button"
+            id="tabText"
+            class="tab-btn"
+            role="tab"
+            aria-selected="false"
+            aria-controls="panelText"
+            tabindex="-1"
+          >
+            Text Message
+          </button>
+        </div>
+
+        <div id="panelPhoto" class="tab-panel" role="tabpanel" aria-labelledby="tabPhoto">
+          <div id="dropZone" class="drop-zone">
+            <input id="photoInput" class="file-input" type="file" accept="image/*">
+            <label for="photoInput" class="drop-label">
+              <span class="drop-title">Choose a photo or drag &amp; drop it here</span>
+              <span class="drop-hint">JPG, PNG, WebP, GIF · auto-oriented and quantized in your browser</span>
+            </label>
+          </div>
+          <p id="photoMeta" class="helper-text">No photo selected yet — showing sample card.</p>
+
+          <div class="control-grid">
+            <div class="field">
+              <label for="paletteMode">Color Palette</label>
+              <select id="paletteMode">
+                <option value="bwr" selected>3-Color (Black / White / Red)</option>
+                <option value="bw">Black &amp; White only</option>
+              </select>
+            </div>
+
+            <div class="field">
+              <label for="fitMode">Scaling Mode</label>
+              <select id="fitMode">
+                <option value="cover" selected>Cover (crop to fill)</option>
+                <option value="contain">Contain (fit with border)</option>
+              </select>
+            </div>
+
+            <div class="field" id="containBgField" hidden>
+              <label for="containBg">Border Color</label>
+              <select id="containBg">
+                <option value="black" selected>Black</option>
+                <option value="white">White</option>
+              </select>
+            </div>
+
+            <div class="field" id="containScaleField" hidden>
+              <label for="containScale">Inner Scale: <output id="containScaleOut" for="containScale">97%</output></label>
+              <input id="containScale" type="range" min="70" max="100" step="1" value="97">
+            </div>
+
+            <div class="field">
+              <label for="brightness">Brightness: <output id="brightnessOut" for="brightness">0</output></label>
+              <input id="brightness" type="range" min="-60" max="60" step="2" value="0">
+            </div>
+
+            <div class="field">
+              <label for="contrast">Contrast: <output id="contrastOut" for="contrast">0</output></label>
+              <input id="contrast" type="range" min="-60" max="60" step="2" value="0">
+            </div>
+          </div>
+
+          <label class="checkbox-row" for="ditherToggle">
+            <input id="ditherToggle" type="checkbox" checked>
+            <span>Apply Floyd–Steinberg dithering (recommended for photos)</span>
+          </label>
+        </div>
+
+        <div id="panelText" class="tab-panel" role="tabpanel" aria-labelledby="tabText" hidden>
+          <div class="field">
+            <label for="textInput">Message</label>
+            <textarea
+              id="textInput"
+              rows="4"
+              maxlength="400"
+              placeholder="Type a message to display on the e-paper screen..."
+            >Hello from the web!
+Sent live to ESP32-S3</textarea>
+          </div>
+
+          <div class="control-grid">
+            <div class="field">
+              <label for="fontSize">Font Size: <output id="fontSizeOut" for="fontSize">58px</output></label>
+              <input id="fontSize" type="range" min="20" max="130" step="2" value="58">
+            </div>
+
+            <div class="field">
+              <label for="textAlign">Alignment</label>
+              <select id="textAlign">
+                <option value="center" selected>Center</option>
+                <option value="left">Left</option>
+                <option value="right">Right</option>
+              </select>
+            </div>
+
+            <div class="field">
+              <label for="textColor">Text Color</label>
+              <select id="textColor">
+                <option value="black" selected>Black</option>
+                <option value="red">Red</option>
+                <option value="white">White</option>
+              </select>
+            </div>
+
+            <div class="field">
+              <label for="bgColor">Background Color</label>
+              <select id="bgColor">
+                <option value="white" selected>White</option>
+                <option value="black">Black</option>
+                <option value="red">Red</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="checkbox-stack">
+            <label class="checkbox-row" for="boldToggle">
+              <input id="boldToggle" type="checkbox" checked>
+              <span>Bold text for crisp e-paper readability</span>
+            </label>
+            <label class="checkbox-row" for="borderToggle">
+              <input id="borderToggle" type="checkbox" checked>
+              <span>Draw accent border frame</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="send-card">
+          <label class="checkbox-row" for="retainToggle">
+            <input id="retainToggle" type="checkbox" checked>
+            <span>Publish with MQTT <code>retain</code> (ESP32 restores latest frame after reboot)</span>
+          </label>
+
+          <button id="sendBtn" class="send-btn" type="button" disabled>
+            Send to E-Paper Display
+          </button>
+
+          <div id="progressWrap" class="progress-wrap" hidden>
+            <progress id="uploadProgress" max="15" value="0"></progress>
+            <span id="progressLabel" class="helper-text">Preparing frame…</span>
+          </div>
+
+          <p id="sendFeedback" class="feedback" role="status" aria-live="polite">
+            Connecting to public MQTT broker over secure WebSockets (WSS)…
+          </p>
+        </div>
+
+        <details class="details-card">
+          <summary>MQTT Connection &amp; Protocol Details</summary>
+          <dl class="kv-list">
+            <dt>Broker (WSS)</dt>
+            <dd><code id="detailBroker"></code></dd>
+            <dt>Base Topic</dt>
+            <dd class="topic-row">
+              <code id="detailTopic"></code>
+              <button id="copyTopicBtn" type="button" class="mini-btn">Copy</button>
+            </dd>
+            <dt>Client ID</dt>
+            <dd><code id="detailClientId"></code></dd>
+            <dt>Byte Format</dt>
+            <dd><code>black_bitmap (58,080 B) + red_bitmap (58,080 B), 1-bpp MSB-first, 1 = ink</code></dd>
+          </dl>
+          <button id="clearRetainedBtn" type="button" class="mini-btn danger-btn" disabled>
+            Clear Retained Image on Broker
+          </button>
+        </details>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      Static zero-build site for GitHub Pages · Uses MQTT.js v5 over <code>wss://</code> · Display refresh takes ~22 seconds after upload finishes.
+    </footer>
+  </div>
+
+  <script src="https://cdn.jsdelivr.net/npm/mqtt@5/dist/mqtt.min.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
